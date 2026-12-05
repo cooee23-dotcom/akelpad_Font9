@@ -179,6 +179,14 @@
 #define GI_SYSTEM          0 //System drawing.
 #define GI_PLUGIN          1 //Plugin drawing.
 
+//Inactive icon rendering (GrayedIcons=1), added.
+//Dark line art is kept and drawn grey, light fills are made transparent.
+#define INACTIVE_GRAY        128 //Grey level (0-255) of the inactive icon lines.
+#define INACTIVE_LUM_DARK    70  //Luminance at or below this keeps full strength.
+#define INACTIVE_LUM_LIGHT   190 //Luminance at or above this is removed.
+#define INACTIVE_GROW        1   //Thicken lines by this many pixels (0 = off).
+#define INACTIVE_GAIN        200 //Line strength in percent (100 = as is, higher = bolder).
+
 #define IMENU_EDIT     0x00000001
 #define IMENU_CHECKS   0x00000004
 
@@ -305,6 +313,7 @@ int ParseRows(STACKROW *lpRowListStack);
 ROWITEM* GetRow(STACKROW *lpRowListStack, int nRow);
 TOOLBARITEM* GetFirstToolbarItemOfNextRow(ROWITEM *lpRowItem);
 void FreeRows(STACKROW *lpRowListStack);
+HICON CreateInactiveIcon(HICON hIcon);
 void FreeToolbarData(STACKTOOLBAR *hStack);
 void SetToolbarButtons(STACKTOOLBAR *hStack);
 void ClearToolbarButtons();
@@ -1148,6 +1157,181 @@ BOOL CreateToolbarWindow()
   return bResult;
 }
 
+HICON CreateInactiveIcon(HICON hIcon)
+{
+  //Builds the icon shown on inactive buttons: grey line art on a transparent background.
+  //Integer maths and no CRT calls only.
+  ICONINFO ii;
+  BITMAP bm;
+  BITMAPINFO bmi;
+  HDC hDC;
+  HBITMAP hbmNewColor=NULL;
+  HBITMAP hbmNewMask=NULL;
+  HICON hNewIcon=NULL;
+  BYTE *lpColor=NULL;
+  BYTE *lpMask=NULL;
+  BYTE *lpAlpha=NULL;
+  BYTE *lpGrown=NULL;
+  BYTE *lpDst=NULL;
+  BYTE *lpMaskBits=NULL;
+  int nWidth;
+  int nHeight;
+  int nCount;
+  int nMaskPitch;
+  int nSrcAlpha;
+  int nLum;
+  int nWeight;
+  int nBest;
+  int nNext;
+  int x;
+  int y;
+  int dx;
+  int dy;
+  int i;
+  BOOL bHasAlpha=FALSE;
+
+  if (!GetIconInfo(hIcon, &ii))
+    return NULL;
+  if (!ii.hbmColor || !GetObject(ii.hbmColor, sizeof(BITMAP), &bm))
+    goto Free;
+  nWidth=bm.bmWidth;
+  nHeight=bm.bmHeight;
+  if (nWidth <= 0 || nHeight <= 0)
+    goto Free;
+  nCount=nWidth * nHeight;
+
+  lpColor=(BYTE *)GlobalAlloc(GPTR, nCount * 4);
+  lpMask=(BYTE *)GlobalAlloc(GPTR, nCount * 4);
+  lpAlpha=(BYTE *)GlobalAlloc(GPTR, nCount);
+  lpGrown=(BYTE *)GlobalAlloc(GPTR, nCount);
+  lpDst=(BYTE *)GlobalAlloc(GPTR, nCount * 4);
+  if (!lpColor || !lpMask || !lpAlpha || !lpGrown || !lpDst)
+    goto Free;
+
+  //Read colour and mask as top-down 32-bit BGRA.
+  bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth=nWidth;
+  bmi.bmiHeader.biHeight=-nHeight;
+  bmi.bmiHeader.biPlanes=1;
+  bmi.bmiHeader.biBitCount=32;
+  bmi.bmiHeader.biCompression=BI_RGB;
+  bmi.bmiHeader.biSizeImage=0;
+  bmi.bmiHeader.biXPelsPerMeter=0;
+  bmi.bmiHeader.biYPelsPerMeter=0;
+  bmi.bmiHeader.biClrUsed=0;
+  bmi.bmiHeader.biClrImportant=0;
+
+  if (!(hDC=GetDC(NULL)))
+    goto Free;
+  if (!GetDIBits(hDC, ii.hbmColor, 0, nHeight, lpColor, &bmi, DIB_RGB_COLORS))
+  {
+    ReleaseDC(NULL, hDC);
+    goto Free;
+  }
+  if (ii.hbmMask)
+    GetDIBits(hDC, ii.hbmMask, 0, nHeight, lpMask, &bmi, DIB_RGB_COLORS);
+
+  for (i=0; i < nCount; ++i)
+  {
+    if (lpColor[i * 4 + 3])
+    {
+      bHasAlpha=TRUE;
+      break;
+    }
+  }
+
+  //Weight 0-255 per pixel: opaque and dark = strong, light or transparent = 0.
+  for (i=0; i < nCount; ++i)
+  {
+    if (bHasAlpha)
+      nSrcAlpha=lpColor[i * 4 + 3];
+    else
+      nSrcAlpha=(lpMask[i * 4] > 127)?0:255; //Mask bit 1 = transparent.
+
+    nLum=(lpColor[i * 4 + 2] * 77 + lpColor[i * 4 + 1] * 150 + lpColor[i * 4] * 29) >> 8;
+
+    if (nLum <= INACTIVE_LUM_DARK)
+      nWeight=255;
+    else if (nLum >= INACTIVE_LUM_LIGHT)
+      nWeight=0;
+    else
+      nWeight=((INACTIVE_LUM_LIGHT - nLum) * 255) / (INACTIVE_LUM_LIGHT - INACTIVE_LUM_DARK);
+
+    nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
+    lpAlpha[i]=(BYTE)((nWeight > 255)?255:nWeight);
+  }
+
+  //Thicken lines (max filter).
+  for (y=0; y < nHeight; ++y)
+  {
+    for (x=0; x < nWidth; ++x)
+    {
+      nBest=0;
+      for (dy=-INACTIVE_GROW; dy <= INACTIVE_GROW; ++dy)
+      {
+        for (dx=-INACTIVE_GROW; dx <= INACTIVE_GROW; ++dx)
+        {
+          if (y + dy < 0 || y + dy >= nHeight || x + dx < 0 || x + dx >= nWidth)
+            continue;
+          nNext=lpAlpha[(y + dy) * nWidth + (x + dx)];
+          if (nNext > nBest) nBest=nNext;
+        }
+      }
+      lpGrown[y * nWidth + x]=(BYTE)nBest;
+    }
+  }
+
+  //Build the new bitmaps.
+  nMaskPitch=((nWidth + 15) / 16) * 2;
+  lpMaskBits=(BYTE *)GlobalAlloc(GPTR, nMaskPitch * nHeight);
+  if (!lpMaskBits)
+  {
+    ReleaseDC(NULL, hDC);
+    goto Free;
+  }
+  for (y=0; y < nHeight; ++y)
+  {
+    for (x=0; x < nWidth; ++x)
+    {
+      i=y * nWidth + x;
+      lpDst[i * 4]=INACTIVE_GRAY;
+      lpDst[i * 4 + 1]=INACTIVE_GRAY;
+      lpDst[i * 4 + 2]=INACTIVE_GRAY;
+      lpDst[i * 4 + 3]=lpGrown[i];
+      if (lpGrown[i] < 128) //Mask bit 1 = transparent.
+        lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
+    }
+  }
+  hbmNewColor=CreateBitmap(nWidth, nHeight, 1, 32, lpDst);
+  hbmNewMask=CreateBitmap(nWidth, nHeight, 1, 1, lpMaskBits);
+  ReleaseDC(NULL, hDC);
+
+  if (hbmNewColor && hbmNewMask)
+  {
+    ICONINFO iiNew;
+
+    iiNew.fIcon=TRUE;
+    iiNew.xHotspot=0;
+    iiNew.yHotspot=0;
+    iiNew.hbmMask=hbmNewMask;
+    iiNew.hbmColor=hbmNewColor;
+    hNewIcon=CreateIconIndirect(&iiNew);
+  }
+
+  Free:
+  if (hbmNewColor) DeleteObject(hbmNewColor);
+  if (hbmNewMask) DeleteObject(hbmNewMask);
+  if (ii.hbmColor) DeleteObject(ii.hbmColor);
+  if (ii.hbmMask) DeleteObject(ii.hbmMask);
+  if (lpColor) GlobalFree(lpColor);
+  if (lpMask) GlobalFree(lpMask);
+  if (lpAlpha) GlobalFree(lpAlpha);
+  if (lpGrown) GlobalFree(lpGrown);
+  if (lpDst) GlobalFree(lpDst);
+  if (lpMaskBits) GlobalFree(lpMaskBits);
+  return hNewIcon;
+}
+
 BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
 {
   ROWITEM *lpRowItem=NULL;
@@ -1685,7 +1869,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 ImageList_AddIcon(hStack->hImageList, hIcon);
                 if (hStack->hDisabledImageList)
                 {
-                  if (hAdjustIcon=IconMenu_AdjustIcon(NULL, hIcon, TRUE, 30, 0))
+                  if (hAdjustIcon=CreateInactiveIcon(hIcon))
                   {
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
