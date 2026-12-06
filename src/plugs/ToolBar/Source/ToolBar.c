@@ -180,12 +180,13 @@
 #define GI_PLUGIN          1 //Plugin drawing.
 
 //Inactive icon rendering (GrayedIcons=1), added.
-//Dark line art is kept and drawn grey, light fills are made transparent.
-#define INACTIVE_GRAY        128 //Grey level (0-255) of the inactive icon lines.
-#define INACTIVE_LUM_DARK    70  //Luminance at or below this keeps full strength.
-#define INACTIVE_LUM_LIGHT   190 //Luminance at or above this is removed.
-#define INACTIVE_GROW        1   //Thicken lines by this many pixels (0 = off).
-#define INACTIVE_GAIN        200 //Line strength in percent (100 = as is, higher = bolder).
+//Black pixels and their shading are drawn grey, coloured pixels are made transparent.
+#define INACTIVE_GRAY         128 //Grey level (0-255) of the inactive icon lines.
+#define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
+#define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
+#define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
+#define INACTIVE_GROW         0   //Thicken lines by this many pixels (0 = off, line thickness unchanged).
+#define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
 
 #define IMENU_EDIT     0x00000001
 #define IMENU_CHECKS   0x00000004
@@ -1179,7 +1180,11 @@ HICON CreateInactiveIcon(HICON hIcon)
   int nCount;
   int nMaskPitch;
   int nSrcAlpha;
-  int nLum;
+  int nMax;
+  int nMin;
+  int nDark;
+  int nChroma;
+  int nGate;
   int nWeight;
   int nBest;
   int nNext;
@@ -1248,15 +1253,31 @@ HICON CreateInactiveIcon(HICON hIcon)
     else
       nSrcAlpha=(lpMask[i * 4] > 127)?0:255; //Mask bit 1 = transparent.
 
-    nLum=(lpColor[i * 4 + 2] * 77 + lpColor[i * 4 + 1] * 150 + lpColor[i * 4] * 29) >> 8;
+    //Darkness = how far the brightest channel is from white. Black = 255, white = 0.
+    nMax=lpColor[i * 4 + 2];
+    nMin=lpColor[i * 4 + 2];
+    if (lpColor[i * 4 + 1] > nMax) nMax=lpColor[i * 4 + 1];
+    if (lpColor[i * 4] > nMax) nMax=lpColor[i * 4];
+    if (lpColor[i * 4 + 1] < nMin) nMin=lpColor[i * 4 + 1];
+    if (lpColor[i * 4] < nMin) nMin=lpColor[i * 4];
+    nDark=255 - nMax;
+    nChroma=nMax - nMin;
 
-    if (nLum <= INACTIVE_LUM_DARK)
-      nWeight=255;
-    else if (nLum >= INACTIVE_LUM_LIGHT)
-      nWeight=0;
+    //Pale tones vanish, black stays.
+    if (nDark <= INACTIVE_DARK_FLOOR)
+      nDark=0;
     else
-      nWeight=((INACTIVE_LUM_LIGHT - nLum) * 255) / (INACTIVE_LUM_LIGHT - INACTIVE_LUM_DARK);
+      nDark=((nDark - INACTIVE_DARK_FLOOR) * 255) / (255 - INACTIVE_DARK_FLOOR);
 
+    //Coloured pixels vanish, black and grey stay.
+    if (nChroma <= INACTIVE_CHROMA_LOW)
+      nGate=255;
+    else if (nChroma >= INACTIVE_CHROMA_HIGH)
+      nGate=0;
+    else
+      nGate=((INACTIVE_CHROMA_HIGH - nChroma) * 255) / (INACTIVE_CHROMA_HIGH - INACTIVE_CHROMA_LOW);
+
+    nWeight=(nDark * nGate) / 255;
     nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
     lpAlpha[i]=(BYTE)((nWeight > 255)?255:nWeight);
   }
@@ -1874,6 +1895,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
                   }
+                  else ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Keep indexes aligned.
                 }
                 DestroyIcon(hIcon);
               }
