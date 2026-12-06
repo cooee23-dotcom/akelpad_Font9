@@ -118,6 +118,10 @@
 
 #define AKDLL_RECREATE        (WM_USER + 100)
 #define AKDLL_REFRESH         (WM_USER + 101)
+
+#ifndef WM_CLIPBOARDUPDATE
+  #define WM_CLIPBOARDUPDATE  0x031D
+#endif
 #define AKDLL_SETUP           (WM_USER + 102)
 #define AKDLL_SELTEXT         (WM_USER + 103)
 
@@ -176,7 +180,7 @@
 #define BIS_ICON24          2 //40x40 icons.
 
 //Grayed icons
-#define GI_SYSTEM          0 //System drawing.
+#define GI_SYSTEM          0 //Icons drawn untouched, also when inactive (changed).
 #define GI_PLUGIN          1 //Plugin drawing.
 
 //Inactive icon rendering (GrayedIcons=1), added.
@@ -865,6 +869,11 @@ void CALLBACK NewMainProcRet(CWPRETSTRUCT *cwprs)
   {
     if (nFocusChanged == -1)
       nFocusChanged=1;
+    if (cwprs->hwnd == hMainWnd && LOWORD(cwprs->wParam) != WA_INACTIVE)
+    {
+      if (!bLockRefresh)
+        PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+    }
   }
   else if (cwprs->message == WM_COMMAND)
   {
@@ -916,6 +925,12 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
   else if (uMsg == AKDLL_REFRESH)
   {
     if (hToolbar) UpdateToolbar(&hStackToolbar);
+  }
+  else if (uMsg == WM_CLIPBOARDUPDATE)
+  {
+    //Clipboard changed (maybe in another program): Paste button state may have changed.
+    if (!bLockRefresh)
+      PostMessage(hWnd, AKDLL_REFRESH, 0, 0);
   }
   else if (uMsg == AKDLL_SETUP)
   {
@@ -1120,6 +1135,14 @@ BOOL CreateToolbarWindow()
                           NULL,
                           hInstanceDLL,
                           NULL);
+    if (hToolbarBG)
+    {
+      BOOL (WINAPI *lpAddClipboardFormatListener)(HWND);
+
+      //Windows Vista and later. Silently skipped on older systems.
+      if (lpAddClipboardFormatListener=(BOOL (WINAPI *)(HWND))GetProcAddress(GetModuleHandleA("user32.dll"), "AddClipboardFormatListener"))
+        lpAddClipboardFormatListener(hToolbarBG);
+    }
   }
 
   if (nToolbarSide == TBSIDE_LEFT)
@@ -1429,11 +1452,9 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
     hStack->hImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
     ImageList_SetBkColor(hStack->hImageList, GetSysColor(COLOR_BTNFACE));
 
-    if (nGrayedIcons == GI_PLUGIN)
-    {
-      hStack->hDisabledImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
-      ImageList_SetBkColor(hStack->hDisabledImageList, GetSysColor(COLOR_BTNFACE));
-    }
+    //Disabled list is always used: grey line art for GI_PLUGIN, untouched copy of the icons for GI_SYSTEM.
+    hStack->hDisabledImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
+    ImageList_SetBkColor(hStack->hDisabledImageList, GetSysColor(COLOR_BTNFACE));
 
     //Rows
     hStack->nRows=1;
@@ -1890,12 +1911,12 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 ImageList_AddIcon(hStack->hImageList, hIcon);
                 if (hStack->hDisabledImageList)
                 {
-                  if (hAdjustIcon=CreateInactiveIcon(hIcon))
+                  if (nGrayedIcons == GI_PLUGIN && (hAdjustIcon=CreateInactiveIcon(hIcon)))
                   {
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
                   }
-                  else ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Keep indexes aligned.
+                  else ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Untouched icon, also keeps indexes aligned.
                 }
                 DestroyIcon(hIcon);
               }
@@ -2894,6 +2915,13 @@ void DestroyToolbarWindow(BOOL bDestroyBG)
 
   if (bDestroyBG)
   {
+    if (hToolbarBG)
+    {
+      BOOL (WINAPI *lpRemoveClipboardFormatListener)(HWND);
+
+      if (lpRemoveClipboardFormatListener=(BOOL (WINAPI *)(HWND))GetProcAddress(GetModuleHandleA("user32.dll"), "RemoveClipboardFormatListener"))
+        lpRemoveClipboardFormatListener(hToolbarBG);
+    }
     DestroyWindow(hToolbarBG);
     hToolbarBG=NULL;
     UnregisterClassWide(TOOLBARBACKGROUNDW, hInstanceDLL);
