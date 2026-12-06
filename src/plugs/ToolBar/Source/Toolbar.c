@@ -118,6 +118,10 @@
 
 #define AKDLL_RECREATE        (WM_USER + 100)
 #define AKDLL_REFRESH         (WM_USER + 101)
+
+#ifndef WM_CLIPBOARDUPDATE
+  #define WM_CLIPBOARDUPDATE  0x031D
+#endif
 #define AKDLL_SETUP           (WM_USER + 102)
 #define AKDLL_SELTEXT         (WM_USER + 103)
 
@@ -176,16 +180,17 @@
 #define BIS_ICON24          2 //40x40 icons.
 
 //Grayed icons
-#define GI_SYSTEM          0 //System drawing.
+#define GI_SYSTEM          0 //Icons drawn untouched, also when inactive. Inactive buttons ignore clicks (changed).
 #define GI_PLUGIN          1 //Plugin drawing.
 
 //Inactive icon rendering (GrayedIcons=1), added.
-//Dark line art is kept and drawn grey, light fills are made transparent.
-#define INACTIVE_GRAY        128 //Grey level (0-255) of the inactive icon lines.
-#define INACTIVE_LUM_DARK    70  //Luminance at or below this keeps full strength.
-#define INACTIVE_LUM_LIGHT   190 //Luminance at or above this is removed.
-#define INACTIVE_GROW        0   //Thicken lines by this many pixels (0 = off, line thickness unchanged).
-#define INACTIVE_GAIN        100 //Line strength in percent (100 = as is, higher = bolder).
+//Black pixels and their shading are drawn grey, coloured pixels are made transparent.
+#define INACTIVE_GRAY         128 //Grey level (0-255) of the inactive icon lines.
+#define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
+#define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
+#define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
+#define INACTIVE_GROW         0   //Thicken lines by this many pixels (0 = off, line thickness unchanged).
+#define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
 
 #define IMENU_EDIT     0x00000001
 #define IMENU_CHECKS   0x00000004
@@ -249,6 +254,7 @@ typedef struct _TOOLBARITEM {
   struct _TOOLBARITEM *next;
   struct _TOOLBARITEM *prev;
   BOOL bUpdateItem;
+  BOOL bGrayed; //Logical inactive state, used when GrayedIcons=0 (button is never disabled in the control).
   STATEIF *lpStateIf;
   BOOL bAutoLoad;
   DWORD dwAction;
@@ -314,6 +320,7 @@ ROWITEM* GetRow(STACKROW *lpRowListStack, int nRow);
 TOOLBARITEM* GetFirstToolbarItemOfNextRow(ROWITEM *lpRowItem);
 void FreeRows(STACKROW *lpRowListStack);
 HICON CreateInactiveIcon(HICON hIcon);
+void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed);
 void FreeToolbarData(STACKTOOLBAR *hStack);
 void SetToolbarButtons(STACKTOOLBAR *hStack);
 void ClearToolbarButtons();
@@ -864,6 +871,11 @@ void CALLBACK NewMainProcRet(CWPRETSTRUCT *cwprs)
   {
     if (nFocusChanged == -1)
       nFocusChanged=1;
+    if (cwprs->hwnd == hMainWnd && LOWORD(cwprs->wParam) != WA_INACTIVE)
+    {
+      if (!bLockRefresh)
+        PostMessage(hToolbarBG, AKDLL_REFRESH, 0, 0);
+    }
   }
   else if (cwprs->message == WM_COMMAND)
   {
@@ -915,6 +927,12 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
   else if (uMsg == AKDLL_REFRESH)
   {
     if (hToolbar) UpdateToolbar(&hStackToolbar);
+  }
+  else if (uMsg == WM_CLIPBOARDUPDATE)
+  {
+    //Clipboard changed (maybe in another program): Paste button state may have changed.
+    if (!bLockRefresh)
+      PostMessage(hWnd, AKDLL_REFRESH, 0, 0);
   }
   else if (uMsg == AKDLL_SETUP)
   {
@@ -997,7 +1015,7 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
       int nPosX;
       int nPosY;
 
-      if (lpButton=StackGetButtonByID(&hStackToolbar, ((NMTOOLBARA *)lParam)->iItem))
+      if ((lpButton=StackGetButtonByID(&hStackToolbar, ((NMTOOLBARA *)lParam)->iItem)) && !(lpButton->bGrayed && nGrayedIcons != GI_PLUGIN))
       {
         SendMessage(hToolbar, TB_GETRECT, ((NMTOOLBARA *)lParam)->iItem, (LPARAM)&rcButton);
         ClientToScreen(hToolbar, (LPPOINT)&rcButton.left);
@@ -1119,6 +1137,14 @@ BOOL CreateToolbarWindow()
                           NULL,
                           hInstanceDLL,
                           NULL);
+    if (hToolbarBG)
+    {
+      BOOL (WINAPI *lpAddClipboardFormatListener)(HWND);
+
+      //Windows Vista and later. Silently skipped on older systems.
+      if (lpAddClipboardFormatListener=(BOOL (WINAPI *)(HWND))GetProcAddress(GetModuleHandleA("user32.dll"), "AddClipboardFormatListener"))
+        lpAddClipboardFormatListener(hToolbarBG);
+    }
   }
 
   if (nToolbarSide == TBSIDE_LEFT)
@@ -1157,6 +1183,24 @@ BOOL CreateToolbarWindow()
   return bResult;
 }
 
+void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed)
+{
+  if (nGrayedIcons == GI_PLUGIN)
+  {
+    //Real disabled state, icon taken from the disabled image list.
+    if (!(dwButtonState & TBSTATE_ENABLED) == !bGrayed)
+      SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, bGrayed?FALSE:TRUE);
+  }
+  else
+  {
+    //Windows draws every disabled button greyed. To show the untouched icon the button is never
+    //disabled in the control, the inactive state is only remembered and clicks are ignored.
+    lpButton->bGrayed=bGrayed;
+    if (!(dwButtonState & TBSTATE_ENABLED))
+      SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, TRUE);
+  }
+}
+
 HICON CreateInactiveIcon(HICON hIcon)
 {
   //Builds the icon shown on inactive buttons: grey line art on a transparent background.
@@ -1179,7 +1223,11 @@ HICON CreateInactiveIcon(HICON hIcon)
   int nCount;
   int nMaskPitch;
   int nSrcAlpha;
-  int nLum;
+  int nMax;
+  int nMin;
+  int nDark;
+  int nChroma;
+  int nGate;
   int nWeight;
   int nBest;
   int nNext;
@@ -1248,15 +1296,31 @@ HICON CreateInactiveIcon(HICON hIcon)
     else
       nSrcAlpha=(lpMask[i * 4] > 127)?0:255; //Mask bit 1 = transparent.
 
-    nLum=(lpColor[i * 4 + 2] * 77 + lpColor[i * 4 + 1] * 150 + lpColor[i * 4] * 29) >> 8;
+    //Darkness = how far the brightest channel is from white. Black = 255, white = 0.
+    nMax=lpColor[i * 4 + 2];
+    nMin=lpColor[i * 4 + 2];
+    if (lpColor[i * 4 + 1] > nMax) nMax=lpColor[i * 4 + 1];
+    if (lpColor[i * 4] > nMax) nMax=lpColor[i * 4];
+    if (lpColor[i * 4 + 1] < nMin) nMin=lpColor[i * 4 + 1];
+    if (lpColor[i * 4] < nMin) nMin=lpColor[i * 4];
+    nDark=255 - nMax;
+    nChroma=nMax - nMin;
 
-    if (nLum <= INACTIVE_LUM_DARK)
-      nWeight=255;
-    else if (nLum >= INACTIVE_LUM_LIGHT)
-      nWeight=0;
+    //Pale tones vanish, black stays.
+    if (nDark <= INACTIVE_DARK_FLOOR)
+      nDark=0;
     else
-      nWeight=((INACTIVE_LUM_LIGHT - nLum) * 255) / (INACTIVE_LUM_LIGHT - INACTIVE_LUM_DARK);
+      nDark=((nDark - INACTIVE_DARK_FLOOR) * 255) / (255 - INACTIVE_DARK_FLOOR);
 
+    //Coloured pixels vanish, black and grey stay.
+    if (nChroma <= INACTIVE_CHROMA_LOW)
+      nGate=255;
+    else if (nChroma >= INACTIVE_CHROMA_HIGH)
+      nGate=0;
+    else
+      nGate=((INACTIVE_CHROMA_HIGH - nChroma) * 255) / (INACTIVE_CHROMA_HIGH - INACTIVE_CHROMA_LOW);
+
+    nWeight=(nDark * nGate) / 255;
     nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
     lpAlpha[i]=(BYTE)((nWeight > 255)?255:nWeight);
   }
@@ -1410,6 +1474,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
 
     if (nGrayedIcons == GI_PLUGIN)
     {
+      //Grey line art for inactive buttons.
       hStack->hDisabledImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
       ImageList_SetBkColor(hStack->hDisabledImageList, GetSysColor(COLOR_BTNFACE));
     }
@@ -1874,6 +1939,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
                   }
+                  else ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Keep indexes aligned.
                 }
                 DestroyIcon(hIcon);
               }
@@ -1949,6 +2015,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 lpButton->tbb.iBitmap=-1;
                 lpButton->tbb.idCommand=++nItemCommand;
                 lpButton->tbb.fsState=TBSTATE_ENABLED;
+                lpButton->bGrayed=FALSE;
                 lpButton->tbb.fsStyle=TBSTYLE_BUTTON;
                 lpButton->tbb.dwData=0;
                 lpButton->tbb.iString=0;
@@ -2018,6 +2085,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 lpButton->tbb.iBitmap=-1;
                 lpButton->tbb.idCommand=++nItemCommand;
                 lpButton->tbb.fsState=TBSTATE_ENABLED;
+                lpButton->bGrayed=FALSE;
                 lpButton->tbb.fsStyle=TBSTYLE_BUTTON|(nArrowOverlay == IAO_WHOLEDROPDOWN?BTNS_WHOLEDROPDOWN:0);
                 lpButton->tbb.dwData=0;
                 lpButton->tbb.iString=0;
@@ -2393,8 +2461,7 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
             dwButtonState=(DWORD)SendMessage(hToolbar, TB_GETSTATE, lpButton->tbb.idCommand, 0);
             if (!(dwButtonState & TBSTATE_CHECKED) != !(lpStateIf->nValue & IFS_CHECKED))
               SendMessage(hToolbar, TB_CHECKBUTTON, lpButton->tbb.idCommand, (lpStateIf->nValue & TBSTATE_CHECKED)?TRUE:FALSE);
-            if (!(dwButtonState & TBSTATE_ENABLED) == !(lpStateIf->nValue & IFS_GRAYED))
-              SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, (lpStateIf->nValue & IFS_GRAYED)?FALSE:TRUE);
+            SetButtonGrayed(lpButton, dwButtonState, (lpStateIf->nValue & IFS_GRAYED)?TRUE:FALSE);
           }
         }
         else
@@ -2440,8 +2507,7 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
                 dwButtonState=(DWORD)SendMessage(hToolbar, TB_GETSTATE, lpButton->tbb.idCommand, 0);
                 if (!(dwMenuState & MF_CHECKED) != !(dwButtonState & TBSTATE_CHECKED))
                   SendMessage(hToolbar, TB_CHECKBUTTON, lpButton->tbb.idCommand, (dwMenuState & MF_CHECKED)?TRUE:FALSE);
-                if (!(dwMenuState & MF_GRAYED) == !(dwButtonState & TBSTATE_ENABLED))
-                  SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, (dwMenuState & MF_GRAYED)?FALSE:TRUE);
+                SetButtonGrayed(lpButton, dwButtonState, (dwMenuState & MF_GRAYED)?TRUE:FALSE);
               }
             }
           }
@@ -2502,6 +2568,9 @@ void CallToolbar(STACKTOOLBAR *hStack, int nItem)
 
   if (lpElement=StackGetButtonByID(hStack, nItem))
   {
+    if (lpElement->bGrayed && nGrayedIcons != GI_PLUGIN)
+      return; //Inactive button, GrayedIcons=0.
+
     if (GetKeyState(VK_CONTROL) & 0x80)
     {
       ViewItemCode(lpElement);
@@ -2872,6 +2941,13 @@ void DestroyToolbarWindow(BOOL bDestroyBG)
 
   if (bDestroyBG)
   {
+    if (hToolbarBG)
+    {
+      BOOL (WINAPI *lpRemoveClipboardFormatListener)(HWND);
+
+      if (lpRemoveClipboardFormatListener=(BOOL (WINAPI *)(HWND))GetProcAddress(GetModuleHandleA("user32.dll"), "RemoveClipboardFormatListener"))
+        lpRemoveClipboardFormatListener(hToolbarBG);
+    }
     DestroyWindow(hToolbarBG);
     hToolbarBG=NULL;
     UnregisterClassWide(TOOLBARBACKGROUNDW, hInstanceDLL);
