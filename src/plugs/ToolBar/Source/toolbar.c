@@ -186,7 +186,7 @@
 
 //Inactive outline rendering (GrayedIcons=2).
 //Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
-#define INACTIVE_GRAY         130 //Grey level (0-255) of the inactive icon lines.
+#define INACTIVE_GRAY         200 //Grey level (0-255) of the inactive icon lines.
 #define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
@@ -2509,7 +2509,28 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
 
             if (nCommand)
             {
-              if (nCommand == IDM_VIEW_SPLIT_WINDOW_ALL ||
+              //Special handling for the user's Save and Paste toolbar commands.
+              //4105 = Save: inactive unless the current document has unsaved changes.
+              //4155 = Paste: inactive unless the clipboard contains pasteable data.
+              if (nCommand == 4105 || nCommand == 4155)
+              {
+                BOOL bCommandEnabled=FALSE;
+
+                if (!ei.hWndEdit)
+                  SendMessage(hMainWnd, AKD_GETEDITINFO, (WPARAM)NULL, (LPARAM)&ei);
+
+                if (ei.hWndEdit && !ei.bReadOnly)
+                {
+                  if (nCommand == 4105)
+                    bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_GETMODIFY, 0, 0);
+                  else // nCommand == 4155
+                    bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_CANPASTE, 0, 0);
+                }
+
+                dwButtonState=(DWORD)SendMessage(hToolbar, TB_GETSTATE, lpButton->tbb.idCommand, 0);
+                SetButtonGrayed(lpButton, dwButtonState, !bCommandEnabled);
+              }
+              else if (nCommand == IDM_VIEW_SPLIT_WINDOW_ALL ||
                   nCommand == IDM_VIEW_SPLIT_WINDOW_WE ||
                   nCommand == IDM_VIEW_SPLIT_WINDOW_NS)
               {
