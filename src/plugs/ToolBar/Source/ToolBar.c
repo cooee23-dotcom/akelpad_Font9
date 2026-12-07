@@ -179,18 +179,18 @@
 #define BIS_ICON32          1 //48x48 icons.
 #define BIS_ICON24          2 //40x40 icons.
 
-//Grayed icons
-#define GI_SYSTEM          0 //Icons drawn untouched, also when inactive. Inactive buttons ignore clicks (changed).
-#define GI_PLUGIN          1 //Plugin drawing.
+//Inactive icon modes (GrayedIcons in toolbar.ini)
+#define GI_LEGACY           0 //Keep the original Windows greyed appearance.
+#define GI_NORMAL           1 //Inactive icons retain their original appearance.
+#define GI_OUTLINE          2 //Inactive icons become light-grey outlines.
 
-//Inactive icon rendering (GrayedIcons=1), added.
-//Black pixels and their shading are drawn grey, coloured pixels are made transparent.
-#define INACTIVE_GRAY         128 //Grey level (0-255) of the inactive icon lines.
+//Inactive outline rendering (GrayedIcons=2).
+//Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
+#define INACTIVE_GRAY         200 //Grey level (0-255) of the inactive icon lines.
 #define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
-#define INACTIVE_MIN_COVERAGE 8   //If less than this percent of the icon survives, convert it by brightness instead.
-#define INACTIVE_GROW         0   //Thicken lines by this many pixels (0 = off, line thickness unchanged).
+#define INACTIVE_GROW         1   //Expand outlines by one pixel on each side.
 #define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
 
 #define IMENU_EDIT     0x00000001
@@ -398,7 +398,7 @@ int nArrowOverlay=IAO_COPYWHITEASMASK;
 int nBigIcons=BIS_ICON16;
 BOOL bFlatButtons=TRUE;
 int nIconsBit=32;
-int nGrayedIcons=GI_SYSTEM;
+int nGrayedIcons=GI_LEGACY;
 int nToolbarSide=TBSIDE_TOP;
 int nSidePriority=TSP_TOPBOTTOM;
 SIZE sizeToolbar={0};
@@ -1016,7 +1016,7 @@ LRESULT CALLBACK ToolbarBGProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPara
       int nPosX;
       int nPosY;
 
-      if ((lpButton=StackGetButtonByID(&hStackToolbar, ((NMTOOLBARA *)lParam)->iItem)) && !(lpButton->bGrayed && nGrayedIcons != GI_PLUGIN))
+      if ((lpButton=StackGetButtonByID(&hStackToolbar, ((NMTOOLBARA *)lParam)->iItem)) && !(lpButton->bGrayed && nGrayedIcons == GI_LEGACY))
       {
         SendMessage(hToolbar, TB_GETRECT, ((NMTOOLBARA *)lParam)->iItem, (LPARAM)&rcButton);
         ClientToScreen(hToolbar, (LPPOINT)&rcButton.left);
@@ -1186,16 +1186,15 @@ BOOL CreateToolbarWindow()
 
 void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed)
 {
-  if (nGrayedIcons == GI_PLUGIN)
+  if (nGrayedIcons == GI_NORMAL || nGrayedIcons == GI_OUTLINE)
   {
-    //Real disabled state, icon taken from the disabled image list.
+    //Use our disabled image list: original icons for mode 1, outlined icons for mode 2.
     if (!(dwButtonState & TBSTATE_ENABLED) == !bGrayed)
       SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, bGrayed?FALSE:TRUE);
   }
   else
   {
-    //Windows draws every disabled button greyed. To show the untouched icon the button is never
-    //disabled in the control, the inactive state is only remembered and clicks are ignored.
+    //Legacy Windows greyed appearance. Keep the logical inactive state and ignore clicks.
     lpButton->bGrayed=bGrayed;
     if (!(dwButtonState & TBSTATE_ENABLED))
       SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, TRUE);
@@ -1229,10 +1228,6 @@ HICON CreateInactiveIcon(HICON hIcon)
   int nDark;
   int nChroma;
   int nGate;
-  int nLum;
-  int nPeak;
-  int nOpaque;
-  int nKept;
   int nWeight;
   int nBest;
   int nNext;
@@ -1293,9 +1288,7 @@ HICON CreateInactiveIcon(HICON hIcon)
     }
   }
 
-  //First pass: black and its shading stay (grey), coloured pixels vanish.
-  nOpaque=0;
-  nKept=0;
+  //Weight 0-255 per pixel: opaque and dark = strong, light or transparent = 0.
   for (i=0; i < nCount; ++i)
   {
     if (bHasAlpha)
@@ -1330,48 +1323,38 @@ HICON CreateInactiveIcon(HICON hIcon)
     nWeight=(nDark * nGate) / 255;
     nWeight=(nWeight * nSrcAlpha * INACTIVE_GAIN) / (255 * 100);
     lpAlpha[i]=(BYTE)((nWeight > 255)?255:nWeight);
-
-    if (nSrcAlpha >= 128) ++nOpaque;
-    if (lpAlpha[i] >= 96) ++nKept;
+    lpGrown[i]=(BYTE)nSrcAlpha; //Temporarily retain the source opacity.
   }
 
-  //Second pass, only for icons drawn entirely in colour (no black line art left):
-  //convert by brightness instead, strongest pixel becomes full strength.
-  if (nOpaque > 0 && nKept * 100 < nOpaque * INACTIVE_MIN_COVERAGE)
+  //Add the outer edge of every opaque shape. This also handles icons made entirely
+  //from solid colours, which have no black line for the dark-pixel detector to find.
+  for (y=0; y < nHeight; ++y)
   {
-    nPeak=0;
-    for (i=0; i < nCount; ++i)
+    for (x=0; x < nWidth; ++x)
     {
-      if (bHasAlpha)
-        nSrcAlpha=lpColor[i * 4 + 3];
-      else
-        nSrcAlpha=(lpMask[i * 4] > 127)?0:255;
-
-      nLum=(lpColor[i * 4 + 2] * 77 + lpColor[i * 4 + 1] * 150 + lpColor[i * 4] * 29) >> 8;
-      nDark=255 - nLum;
-      if (nDark <= INACTIVE_DARK_FLOOR)
-        nDark=0;
-      else
-        nDark=((nDark - INACTIVE_DARK_FLOOR) * 255) / (255 - INACTIVE_DARK_FLOOR);
-
-      nWeight=(nDark * nSrcAlpha) / 255;
-      lpAlpha[i]=(BYTE)nWeight;
-      if (nWeight > nPeak) nPeak=nWeight;
-    }
-    if (nPeak > 0)
-    {
-      for (i=0; i < nCount; ++i)
-        lpAlpha[i]=(BYTE)((lpAlpha[i] * 255) / nPeak);
+      i=y * nWidth + x;
+      if (lpGrown[i] >= 128)
+      {
+        BOOL bEdge=FALSE;
+        for (dy=-1; dy <= 1 && !bEdge; ++dy)
+        {
+          for (dx=-1; dx <= 1; ++dx)
+          {
+            if (dx == 0 && dy == 0)
+              continue;
+            if (x + dx < 0 || x + dx >= nWidth || y + dy < 0 || y + dy >= nHeight ||
+                lpGrown[(y + dy) * nWidth + (x + dx)] < 128)
+            {
+              bEdge=TRUE;
+              break;
+            }
+          }
+        }
+        if (bEdge)
+          lpAlpha[i]=255;
+      }
     }
   }
-
-  //A completely transparent result would be drawn as a grey square, keep one nearly invisible pixel.
-  for (i=0; i < nCount; ++i)
-  {
-    if (lpAlpha[i]) break;
-  }
-  if (i == nCount)
-    lpAlpha[0]=1;
 
   //Thicken lines (max filter).
   for (y=0; y < nHeight; ++y)
@@ -1520,9 +1503,9 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
     hStack->hImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
     ImageList_SetBkColor(hStack->hImageList, GetSysColor(COLOR_BTNFACE));
 
-    if (nGrayedIcons == GI_PLUGIN)
+    if (nGrayedIcons == GI_NORMAL || nGrayedIcons == GI_OUTLINE)
     {
-      //Grey line art for inactive buttons.
+      //Separate inactive images: normal icons (mode 1) or grey outlines (mode 2).
       hStack->hDisabledImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
       ImageList_SetBkColor(hStack->hDisabledImageList, GetSysColor(COLOR_BTNFACE));
     }
@@ -1982,12 +1965,13 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 ImageList_AddIcon(hStack->hImageList, hIcon);
                 if (hStack->hDisabledImageList)
                 {
-                  if (hAdjustIcon=CreateInactiveIcon(hIcon))
+                  if (nGrayedIcons == GI_OUTLINE && (hAdjustIcon=CreateInactiveIcon(hIcon)))
                   {
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
                   }
-                  else ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Keep indexes aligned.
+                  else
+                    ImageList_AddIcon(hStack->hDisabledImageList, hIcon); //Keep indexes aligned.
                 }
                 DestroyIcon(hIcon);
               }
@@ -2525,7 +2509,29 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
 
             if (nCommand)
             {
-              if (nCommand == IDM_VIEW_SPLIT_WINDOW_ALL ||
+              //Special handling for the user's Save and Paste toolbar commands.
+              //4105 = Save: inactive unless the current document has unsaved changes.
+              //4155 = Paste: inactive unless the clipboard contains pasteable data.
+              if (nCommand == 4105 || nCommand == 4155)
+              {
+                BOOL bCommandEnabled=FALSE;
+
+                if (!ei.hWndEdit)
+                  SendMessage(hMainWnd, AKD_GETEDITINFO, (WPARAM)NULL, (LPARAM)&ei);
+
+                if (ei.hWndEdit && !ei.bReadOnly)
+                {
+                  if (nCommand == 4105)
+                    bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_GETMODIFY, 0, 0);
+                  else // nCommand == 4155
+                    bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_CANPASTE, 0, 0);
+                }
+
+                //Report the result through dwMenuState. The common code below applies it once.
+                //(Calling SetButtonGrayed here is undone below, because dwMenuState would still be 0.)
+                dwMenuState=bCommandEnabled?0:MF_GRAYED;
+              }
+              else if (nCommand == IDM_VIEW_SPLIT_WINDOW_ALL ||
                   nCommand == IDM_VIEW_SPLIT_WINDOW_WE ||
                   nCommand == IDM_VIEW_SPLIT_WINDOW_NS)
               {
@@ -2616,8 +2622,8 @@ void CallToolbar(STACKTOOLBAR *hStack, int nItem)
 
   if (lpElement=StackGetButtonByID(hStack, nItem))
   {
-    if (lpElement->bGrayed && nGrayedIcons != GI_PLUGIN)
-      return; //Inactive button, GrayedIcons=0.
+    if (lpElement->bGrayed && nGrayedIcons == GI_LEGACY)
+      return; //Inactive button in legacy mode (GrayedIcons=0).
 
     if (GetKeyState(VK_CONTROL) & 0x80)
     {
