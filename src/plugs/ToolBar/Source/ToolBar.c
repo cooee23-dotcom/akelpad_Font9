@@ -191,7 +191,7 @@
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
 #define INACTIVE_GROW         0   //Outline thickness. 0 = same as the normal icon, 1 = one pixel wider on each side.
-#define INACTIVE_SCALE        100  //Inactive icon size in percent of the normal icon (100 = same size). Applied after the outline is built.
+#define INACTIVE_SCALE        90  //Inactive icon size in percent of the normal icon (100 = same size). Applied after the outline is built.
 #define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
 
 #define IMENU_EDIT     0x00000001
