@@ -2585,7 +2585,9 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
                   if (nCommand == 4105)
                     bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_GETMODIFY, 0, 0);
                   else // nCommand == 4155
-                    bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_CANPASTE, 0, 0);
+                    //Ask Windows directly: Paste is only possible when the clipboard holds text.
+                    //(EM_CANPASTE with zero can also report true for non-text clipboard contents.)
+                    bCommandEnabled=IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT);
                 }
 
                 //Report the result through dwMenuState. The common code below applies it once.
