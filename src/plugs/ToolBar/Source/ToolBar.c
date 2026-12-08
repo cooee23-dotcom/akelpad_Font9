@@ -190,7 +190,8 @@
 #define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
-#define INACTIVE_GROW         1   //Expand outlines by one pixel on each side.
+#define INACTIVE_GROW         0   //Outline thickness. 0 = same as the normal icon, 1 = one pixel wider on each side.
+#define INACTIVE_SCALE        90  //Inactive icon size in percent of the normal icon (100 = same size). Applied after the outline is built.
 #define INACTIVE_GAIN         120 //Line strength in percent (100 = as is, higher = bolder).
 
 #define IMENU_EDIT     0x00000001
@@ -1222,6 +1223,18 @@ HICON CreateInactiveIcon(HICON hIcon)
   int nHeight;
   int nCount;
   int nMaskPitch;
+  int nNewW;
+  int nNewH;
+  int nOffX;
+  int nOffY;
+  int nSx;
+  int nSy;
+  int nX0;
+  int nY0;
+  int nX1;
+  int nY1;
+  int nFx;
+  int nFy;
   int nSrcAlpha;
   int nMax;
   int nMin;
@@ -1376,6 +1389,54 @@ HICON CreateInactiveIcon(HICON hIcon)
     }
   }
 
+  //Reduce the icon to INACTIVE_SCALE percent, centred in the same canvas.
+  //Bilinear sampling with 8-bit fractions. Result is stored in lpAlpha.
+  if (INACTIVE_SCALE > 0 && INACTIVE_SCALE < 100)
+  {
+    nNewW=(nWidth * INACTIVE_SCALE + 50) / 100;
+    nNewH=(nHeight * INACTIVE_SCALE + 50) / 100;
+    if (nNewW < 1) nNewW=1;
+    if (nNewH < 1) nNewH=1;
+    nOffX=(nWidth - nNewW) / 2;
+    nOffY=(nHeight - nNewH) / 2;
+
+    for (y=0; y < nHeight; ++y)
+    {
+      for (x=0; x < nWidth; ++x)
+      {
+        i=y * nWidth + x;
+        if (x < nOffX || x >= nOffX + nNewW || y < nOffY || y >= nOffY + nNewH)
+        {
+          lpAlpha[i]=0;
+          continue;
+        }
+
+        //Source position in 1/256 pixel units, pixel centres aligned.
+        nSx=(((x - nOffX) * 2 + 1) * nWidth * 128) / nNewW - 128;
+        nSy=(((y - nOffY) * 2 + 1) * nHeight * 128) / nNewH - 128;
+        if (nSx < 0) nSx=0;
+        if (nSy < 0) nSy=0;
+        if (nSx > (nWidth - 1) * 256) nSx=(nWidth - 1) * 256;
+        if (nSy > (nHeight - 1) * 256) nSy=(nHeight - 1) * 256;
+        nX0=nSx >> 8;
+        nY0=nSy >> 8;
+        nFx=nSx & 255;
+        nFy=nSy & 255;
+        nX1=(nX0 + 1 < nWidth)?nX0 + 1:nX0;
+        nY1=(nY0 + 1 < nHeight)?nY0 + 1:nY0;
+
+        nBest=(((lpGrown[nY0 * nWidth + nX0] * (256 - nFx) + lpGrown[nY0 * nWidth + nX1] * nFx) * (256 - nFy)) +
+               ((lpGrown[nY1 * nWidth + nX0] * (256 - nFx) + lpGrown[nY1 * nWidth + nX1] * nFx) * nFy)) >> 16;
+        lpAlpha[i]=(BYTE)((nBest > 255)?255:nBest);
+      }
+    }
+  }
+  else
+  {
+    for (i=0; i < nCount; ++i)
+      lpAlpha[i]=lpGrown[i];
+  }
+
   //Build the new bitmaps.
   nMaskPitch=((nWidth + 15) / 16) * 2;
   lpMaskBits=(BYTE *)GlobalAlloc(GPTR, nMaskPitch * nHeight);
@@ -1392,8 +1453,8 @@ HICON CreateInactiveIcon(HICON hIcon)
       lpDst[i * 4]=INACTIVE_GRAY;
       lpDst[i * 4 + 1]=INACTIVE_GRAY;
       lpDst[i * 4 + 2]=INACTIVE_GRAY;
-      lpDst[i * 4 + 3]=lpGrown[i];
-      if (lpGrown[i] < 128) //Mask bit 1 = transparent.
+      lpDst[i * 4 + 3]=lpAlpha[i];
+      if (lpAlpha[i] < 128) //Mask bit 1 = transparent.
         lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
     }
   }
