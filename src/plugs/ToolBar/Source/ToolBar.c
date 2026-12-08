@@ -1217,12 +1217,14 @@ HICON CreateInactiveIcon(HICON hIcon)
   BYTE *lpMask=NULL;
   BYTE *lpAlpha=NULL;
   BYTE *lpGrown=NULL;
+  BYTE *lpFinal=NULL; //Alpha buffer used for the finished icon (points at lpAlpha or lpGrown).
   BYTE *lpDst=NULL;
   BYTE *lpMaskBits=NULL;
   int nWidth;
   int nHeight;
   int nCount;
   int nMaskPitch;
+  int nScale;
   int nNewW;
   int nNewH;
   int nOffX;
@@ -1391,10 +1393,11 @@ HICON CreateInactiveIcon(HICON hIcon)
 
   //Reduce the icon to INACTIVE_SCALE percent, centred in the same canvas.
   //Bilinear sampling with 8-bit fractions. Result is stored in lpAlpha.
-  if (INACTIVE_SCALE > 0 && INACTIVE_SCALE < 100)
+  nScale=INACTIVE_SCALE; //Kept in a variable so any value (also 100) compiles without constant-condition warnings.
+  if (nScale > 0 && nScale < 100)
   {
-    nNewW=(nWidth * INACTIVE_SCALE + 50) / 100;
-    nNewH=(nHeight * INACTIVE_SCALE + 50) / 100;
+    nNewW=(nWidth * nScale + 50) / 100;
+    nNewH=(nHeight * nScale + 50) / 100;
     if (nNewW < 1) nNewW=1;
     if (nNewH < 1) nNewH=1;
     nOffX=(nWidth - nNewW) / 2;
@@ -1430,11 +1433,12 @@ HICON CreateInactiveIcon(HICON hIcon)
         lpAlpha[i]=(BYTE)((nBest > 255)?255:nBest);
       }
     }
+    lpFinal=lpAlpha;
   }
   else
   {
-    for (i=0; i < nCount; ++i)
-      lpAlpha[i]=lpGrown[i];
+    //No copy loop here: the compiler would turn it into a memcpy call and this plugin is linked without the C runtime.
+    lpFinal=lpGrown;
   }
 
   //Build the new bitmaps.
@@ -1453,8 +1457,8 @@ HICON CreateInactiveIcon(HICON hIcon)
       lpDst[i * 4]=INACTIVE_GRAY;
       lpDst[i * 4 + 1]=INACTIVE_GRAY;
       lpDst[i * 4 + 2]=INACTIVE_GRAY;
-      lpDst[i * 4 + 3]=lpAlpha[i];
-      if (lpAlpha[i] < 128) //Mask bit 1 = transparent.
+      lpDst[i * 4 + 3]=lpFinal[i];
+      if (lpFinal[i] < 128) //Mask bit 1 = transparent.
         lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
     }
   }
