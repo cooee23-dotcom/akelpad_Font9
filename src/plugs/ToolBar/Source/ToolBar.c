@@ -323,6 +323,7 @@ TOOLBARITEM* GetFirstToolbarItemOfNextRow(ROWITEM *lpRowItem);
 void FreeRows(STACKROW *lpRowListStack);
 HICON CreateInactiveIcon(HICON hIcon);
 void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed);
+BOOL ClipboardHasText();
 void FreeToolbarData(STACKTOOLBAR *hStack);
 void SetToolbarButtons(STACKTOOLBAR *hStack);
 void ClearToolbarButtons();
@@ -1182,6 +1183,68 @@ BOOL CreateToolbarWindow()
 
   SetToolbarButtons(&hStackToolbar);
   UpdateToolbar(&hStackToolbar);
+  return bResult;
+}
+
+BOOL ClipboardHasText()
+{
+  //TRUE if the clipboard holds text that can be pasted. An empty text string (for example left by
+  //"echo off | clip") counts as nothing to paste. No C runtime calls are used.
+  static DWORD dwCachedSeq=0;
+  static BOOL bCachedValid=FALSE;
+  static BOOL bCachedResult=FALSE;
+  DWORD (WINAPI *lpGetClipboardSequenceNumber)(void);
+  DWORD dwSeq=0;
+  BOOL bHaveSeq=FALSE;
+  BOOL bOpened=FALSE;
+  BOOL bResult=TRUE;  //Stays TRUE when the content can not be examined.
+  BOOL bKnown=FALSE;
+  HANDLE hData;
+  const wchar_t *wpText;
+  int nTry;
+
+  if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_TEXT))
+    return FALSE;
+
+  //Re-examine the clipboard only when it has changed (Windows 2000 and later).
+  if (lpGetClipboardSequenceNumber=(DWORD (WINAPI *)(void))GetProcAddress(GetModuleHandleA("user32.dll"), "GetClipboardSequenceNumber"))
+  {
+    dwSeq=lpGetClipboardSequenceNumber();
+    bHaveSeq=TRUE;
+    if (bCachedValid && dwCachedSeq == dwSeq)
+      return bCachedResult;
+  }
+
+  for (nTry=0; nTry < 5; ++nTry)
+  {
+    if (OpenClipboard(NULL))
+    {
+      bOpened=TRUE;
+      break;
+    }
+    Sleep(10);
+  }
+  if (!bOpened)
+    return TRUE; //Clipboard is busy. Assume text is there and do not cache.
+
+  //Windows converts between the text formats, so CF_UNICODETEXT works for any text.
+  if (hData=GetClipboardData(CF_UNICODETEXT))
+  {
+    if (wpText=(const wchar_t *)GlobalLock(hData))
+    {
+      bResult=(wpText[0] != L'\0');
+      bKnown=TRUE;
+      GlobalUnlock(hData);
+    }
+  }
+  CloseClipboard();
+
+  if (bHaveSeq && bKnown)
+  {
+    dwCachedSeq=dwSeq;
+    bCachedValid=TRUE;
+    bCachedResult=bResult;
+  }
   return bResult;
 }
 
@@ -2589,9 +2652,8 @@ void UpdateToolbar(STACKTOOLBAR *hStack)
                   if (nCommand == 4105)
                     bCommandEnabled=(BOOL)SendMessage(ei.hWndEdit, EM_GETMODIFY, 0, 0);
                   else // nCommand == 4155
-                    //Ask Windows directly: Paste is only possible when the clipboard holds text.
-                    //(EM_CANPASTE with zero can also report true for non-text clipboard contents.)
-                    bCommandEnabled=IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT);
+                    //Paste is only possible when the clipboard holds some text (an empty string does not count).
+                    bCommandEnabled=ClipboardHasText();
                 }
 
                 //Report the result through dwMenuState. The common code below applies it once.
