@@ -231,6 +231,7 @@
 #define DLGBAR_COMMAND     1       //Internal AkelPad command (nCommand)
 #define DLGBAR_SCRIPT      2       //Script run by the Scripts plugin (wpText = script file name)
 #define DLGBAR_EXEC        3       //External program (wpText = command line)
+#define DLGBAR_SELECTALL   4       //Select all text in the dialog edit box
 
 #define ROWSHOW_UNCHANGE -2
 #define ROWSHOW_INVERT   -1
@@ -321,7 +322,7 @@ typedef struct {
 
 //Functions prototypes
 HWND CreateDlgBar(HWND hDlg, HWND hWndBelow);
-void CallDlgBar(int nIndex);
+void CallDlgBar(HWND hDlg, int nIndex);
 BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK NewEditDlgProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 DWORD WINAPI ThreadProc(LPVOID lpParameter);
@@ -440,12 +441,9 @@ WNDPROCRETDATA *NewFrameProcRetData=NULL;
 
 //Setup dialog toolbar buttons: edit this table to change them (added)
 const DLGBARITEM DlgBarItems[]={
-  {L"New",      DLGBAR_COMMAND, 4101, NULL},
-  {L"Open",     DLGBAR_COMMAND, IDM_FILE_OPEN, NULL},
-  {L"Save",     DLGBAR_COMMAND, 4105, NULL},
-  {L"Script 1", DLGBAR_SCRIPT,  0,    L"MyScript1.js"},
-  {L"Script 2", DLGBAR_SCRIPT,  0,    L"MyScript2.js"},
-  {L"Notepad",  DLGBAR_EXEC,    0,    L"notepad.exe"}
+  {L"Select All",   DLGBAR_SELECTALL, 0, NULL},
+  {L"Find/Replace", DLGBAR_EXEC,      0, L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\Claude_FindReplace4_x64.exe\""},
+  {L"Find",         DLGBAR_EXEC,      0, L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\DS_PhraseSearch.exe\""}
 };
 #define DLGBAR_COUNT  ((int)(sizeof(DlgBarItems) / sizeof(DlgBarItems[0])))
 
@@ -660,7 +658,7 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   {
     if (hWndDlgBar && (HWND)lParam == hWndDlgBar)
     {
-      CallDlgBar(LOWORD(wParam) - DLGBAR_FIRST_ID);
+      CallDlgBar(hDlg, LOWORD(wParam) - DLGBAR_FIRST_ID);
       return TRUE;
     }
     if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL)
@@ -832,14 +830,21 @@ HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
 }
 
 //Added: run a dialog toolbar button
-void CallDlgBar(int nIndex)
+void CallDlgBar(HWND hDlg, int nIndex)
 {
   const DLGBARITEM *lpItem;
 
   if (nIndex < 0 || nIndex >= DLGBAR_COUNT) return;
   lpItem=&DlgBarItems[nIndex];
 
-  if (lpItem->dwType == DLGBAR_COMMAND)
+  //The find tools and Select All work on the edit box, so give it the focus
+  SetFocus(GetDlgItem(hDlg, IDC_TOOLBARTEXT));
+
+  if (lpItem->dwType == DLGBAR_SELECTALL)
+  {
+    SendDlgItemMessage(hDlg, IDC_TOOLBARTEXT, EM_SETSEL, 0, -1);
+  }
+  else if (lpItem->dwType == DLGBAR_COMMAND)
   {
     PostMessage(hMainWnd, WM_COMMAND, lpItem->nCommand, 0);
   }
@@ -879,6 +884,7 @@ void CallDlgBar(int nIndex)
       CloseHandle(pi.hProcess);
       CloseHandle(pi.hThread);
     }
+    else MessageBoxW(hDlg, wszCmdLine, L"Could not start program", MB_OK|MB_ICONERROR);
   }
 }
 
