@@ -183,6 +183,7 @@
 #define GI_LEGACY           0 //Keep the original Windows greyed appearance.
 #define GI_NORMAL           1 //Inactive icons retain their original appearance.
 #define GI_OUTLINE          2 //Inactive icons become light-grey outlines.
+#define GI_INK              3 //As 2, but each icon's own main (darkest) colour is treated as black. For icons drawn in one colour, e.g. blue.
 
 //Inactive outline rendering (GrayedIcons=2).
 //Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
@@ -321,7 +322,8 @@ int ParseRows(STACKROW *lpRowListStack);
 ROWITEM* GetRow(STACKROW *lpRowListStack, int nRow);
 TOOLBARITEM* GetFirstToolbarItemOfNextRow(ROWITEM *lpRowItem);
 void FreeRows(STACKROW *lpRowListStack);
-HICON CreateInactiveIcon(HICON hIcon);
+HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode);
+int InkNormalize(int nValue, int nInk);
 void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed);
 BOOL ClipboardHasText();
 void FreeToolbarData(STACKTOOLBAR *hStack);
@@ -1250,9 +1252,9 @@ BOOL ClipboardHasText()
 
 void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed)
 {
-  if (nGrayedIcons == GI_NORMAL || nGrayedIcons == GI_OUTLINE)
+  if (nGrayedIcons == GI_NORMAL || nGrayedIcons == GI_OUTLINE || nGrayedIcons == GI_INK)
   {
-    //Use our disabled image list: original icons for mode 1, outlined icons for mode 2.
+    //Use our disabled image list: original icons for mode 1, outlined icons for modes 2 and 3.
     if (!(dwButtonState & TBSTATE_ENABLED) == !bGrayed)
       SendMessage(hToolbar, TB_ENABLEBUTTON, lpButton->tbb.idCommand, bGrayed?FALSE:TRUE);
   }
@@ -1265,7 +1267,17 @@ void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed)
   }
 }
 
-HICON CreateInactiveIcon(HICON hIcon)
+int InkNormalize(int nValue, int nInk)
+{
+  //Maps nInk to 0 and 255 to 255 (nInk must be below 255).
+  int nResult=((nValue - nInk) * 255) / (255 - nInk);
+
+  if (nResult < 0) nResult=0;
+  if (nResult > 255) nResult=255;
+  return nResult;
+}
+
+HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
 {
   //Builds the icon shown on inactive buttons: grey line art on a transparent background.
   //Integer maths and no CRT calls only.
@@ -1301,6 +1313,18 @@ HICON CreateInactiveIcon(HICON hIcon)
   int nFx;
   int nFy;
   int nSrcAlpha;
+  int nInkLum;
+  int nMaxA;
+  int nInkR;
+  int nInkG;
+  int nInkB;
+  int nLum;
+  int nQR;
+  int nQG;
+  int nQB;
+  int nSumQ;
+  int nValid;
+  int nMean;
   int nMax;
   int nMin;
   int nDark;
@@ -1363,6 +1387,84 @@ HICON CreateInactiveIcon(HICON hIcon)
     {
       bHasAlpha=TRUE;
       break;
+    }
+  }
+
+  //Ink mode: treat the icon's own darkest solid colour as black, so an icon drawn in one
+  //colour (for example blue) is handled exactly like a black icon. Black icons are unchanged.
+  if (bInkMode)
+  {
+    nInkLum=256;
+    nInkR=0;
+    nInkG=0;
+    nInkB=0;
+
+    //Most opaque pixel of the icon. Only pixels close to it are used to find the ink colour.
+    nMaxA=0;
+    for (i=0; i < nCount; ++i)
+    {
+      if (bHasAlpha)
+        nSrcAlpha=lpColor[i * 4 + 3];
+      else
+        nSrcAlpha=(lpMask[i * 4] > 127)?0:255;
+      if (nSrcAlpha > nMaxA) nMaxA=nSrcAlpha;
+    }
+
+    for (i=0; i < nCount; ++i)
+    {
+      if (bHasAlpha)
+        nSrcAlpha=lpColor[i * 4 + 3];
+      else
+        nSrcAlpha=(lpMask[i * 4] > 127)?0:255;
+
+      if (nMaxA >= 32 && nSrcAlpha >= nMaxA - 16)
+      {
+        nLum=(lpColor[i * 4 + 2] * 77 + lpColor[i * 4 + 1] * 150 + lpColor[i * 4] * 29) >> 8;
+        if (nLum < nInkLum)
+        {
+          nInkLum=nLum;
+          nInkB=lpColor[i * 4];
+          nInkG=lpColor[i * 4 + 1];
+          nInkR=lpColor[i * 4 + 2];
+        }
+      }
+    }
+
+    if (nInkLum <= 200)
+    {
+      for (i=0; i < nCount; ++i)
+      {
+        nValid=0;
+        nSumQ=0;
+        nQB=-1;
+        nQG=-1;
+        nQR=-1;
+        if (nInkB <= 200)
+        {
+          nQB=InkNormalize(lpColor[i * 4], nInkB);
+          nSumQ+=nQB;
+          ++nValid;
+        }
+        if (nInkG <= 200)
+        {
+          nQG=InkNormalize(lpColor[i * 4 + 1], nInkG);
+          nSumQ+=nQG;
+          ++nValid;
+        }
+        if (nInkR <= 200)
+        {
+          nQR=InkNormalize(lpColor[i * 4 + 2], nInkR);
+          nSumQ+=nQR;
+          ++nValid;
+        }
+        if (nValid)
+        {
+          nMean=nSumQ / nValid;
+          lpColor[i * 4]=(BYTE)((nQB >= 0)?nQB:nMean);
+          lpColor[i * 4 + 1]=(BYTE)((nQG >= 0)?nQG:nMean);
+          lpColor[i * 4 + 2]=(BYTE)((nQR >= 0)?nQR:nMean);
+        }
+      }
     }
   }
 
@@ -1631,9 +1733,9 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
     hStack->hImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
     ImageList_SetBkColor(hStack->hImageList, GetSysColor(COLOR_BTNFACE));
 
-    if (nGrayedIcons == GI_NORMAL || nGrayedIcons == GI_OUTLINE)
+    if (nGrayedIcons == GI_NORMAL || nGrayedIcons == GI_OUTLINE || nGrayedIcons == GI_INK)
     {
-      //Separate inactive images: normal icons (mode 1) or grey outlines (mode 2).
+      //Separate inactive images: normal icons (mode 1) or grey outlines (modes 2 and 3).
       hStack->hDisabledImageList=ImageList_Create(sizeIcon.cx, sizeIcon.cy, (nIconsBit == 16?ILC_COLOR16:ILC_COLOR32)|ILC_MASK, 0, 0);
       ImageList_SetBkColor(hStack->hDisabledImageList, GetSysColor(COLOR_BTNFACE));
     }
@@ -2093,7 +2195,7 @@ BOOL CreateToolbarData(STACKTOOLBAR *hStack, const wchar_t *wpText)
                 ImageList_AddIcon(hStack->hImageList, hIcon);
                 if (hStack->hDisabledImageList)
                 {
-                  if (nGrayedIcons == GI_OUTLINE && (hAdjustIcon=CreateInactiveIcon(hIcon)))
+                  if ((nGrayedIcons == GI_OUTLINE || nGrayedIcons == GI_INK) && (hAdjustIcon=CreateInactiveIcon(hIcon, nGrayedIcons == GI_INK)))
                   {
                     ImageList_AddIcon(hStack->hDisabledImageList, hAdjustIcon);
                     DestroyIcon(hAdjustIcon);
