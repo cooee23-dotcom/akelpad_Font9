@@ -937,7 +937,7 @@ void CallDlgBar(HWND hDlg, int nIndex)
 //Added: editor window, built in code so no .rc change is needed
 void EditDlgBar(HWND hDlg)
 {
-  DWORD dwTemplate[16]={0};  //DWORD aligned; trailing zeros = no menu, default class, no title
+  static DWORD dwTemplate[16];  //Static = starts zeroed without memset. Trailing zeros = no menu, default class, no title
   DLGTEMPLATE *lpdt=(DLGTEMPLATE *)dwTemplate;
 
   lpdt->style=DS_MODALFRAME|DS_CENTER|WS_POPUP|WS_CAPTION|WS_SYSMENU;
