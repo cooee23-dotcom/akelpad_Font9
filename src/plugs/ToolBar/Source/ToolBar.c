@@ -226,6 +226,19 @@
   #define TBIF_BYINDEX  0x80000000
 #endif
 
+//Small toolbar at the top of the setup dialog (added)
+#define DLGBAR_FIRST_ID    0xE100  //Must not clash with IDOK, IDCANCEL or other dialog IDs
+#define DLGBAR_COMMAND     1       //Internal AkelPad command (nCommand)
+#define DLGBAR_SCRIPT      2       //Script run by the Scripts plugin (wpText = script file name)
+#define DLGBAR_EXEC        3       //External program (wpText = command line)
+#define DLGBAR_SELECTALL   4       //Select all text in the dialog edit box
+#define DLGBAR_MAX         8       //Largest number of user items
+#define DLGBAR_LABEL_SIZE  32
+#define DLGBAR_EDIT_ID     (DLGBAR_FIRST_ID + DLGBAR_MAX)  //"Edit..." button
+#define DLGBAR_NAME_CTL    200     //Editor controls: 200..207 names
+#define DLGBAR_CMD_CTL     300     //Editor controls: 300..307 commands
+#define OF_DLGBAR          0x8
+
 #define ROWSHOW_UNCHANGE -2
 #define ROWSHOW_INVERT   -1
 #define ROWSHOW_OFF       0
@@ -305,7 +318,19 @@ typedef struct {
 
 #define DLLA_CONTEXTMENU_SHOWSUBMENU   1
 
+//Setup dialog toolbar item (added)
+typedef struct {
+  wchar_t wszLabel[DLGBAR_LABEL_SIZE];
+  wchar_t wszCommand[MAX_PATH];
+} DLGBARITEM;
+
 //Functions prototypes
+HWND CreateDlgBar(HWND hDlg, HWND hWndBelow);
+void FillDlgBar(HWND hWndBar);
+void CallDlgBar(HWND hDlg, int nIndex);
+void EditDlgBar(HWND hDlg);
+HWND CreateDlgBarControl(HWND hDlg, const wchar_t *wpClass, const wchar_t *wpText, DWORD dwStyle, int x, int y, int cx, int cy, int nID, HFONT hFont);
+BOOL CALLBACK DlgBarEditProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK NewEditDlgProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 DWORD WINAPI ThreadProc(LPVOID lpParameter);
@@ -422,6 +447,13 @@ WNDPROCRETDATA *NewMainProcRetData=NULL;
 WNDPROCRETDATA *NewFrameProcRetData=NULL;
 
 
+//Setup dialog toolbar items: defaults until the user saves their own (added)
+DLGBARITEM DlgBarItems[DLGBAR_MAX]={
+  {L"Select All",   L"SelectAll"},
+  {L"Find/Replace", L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\Claude_FindReplace4_x64.exe\""},
+  {L"Find",         L"\"C:\\Program Files (x86)\\AutoIt3\\Scripts\\DS_PhraseSearch.exe\""}
+};
+
 //Identification
 void __declspec(dllexport) DllAkelPadID(PLUGINVERSION *pv)
 {
@@ -519,6 +551,7 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   static HWND hWndRowsEdit;
   static HWND hWndOK;
   static HWND hWndCancel;
+  static HWND hWndDlgBar;
   static RESIZEDIALOG rds[]={{&hWndToolBarText,      RDS_SIZE|RDS_X, 0},
                              {&hWndToolBarText,      RDS_SIZE|RDS_Y, 0},
                              {&hWndBigIconsCheck,    RDS_MOVE|RDS_Y, 0},
@@ -593,6 +626,9 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     SetWindowTextWide(hWndRowsEdit, wszRowList);
 
+    //Added. Must stay before AKD_RESIZEDIALOG (end of this function) so it sees the new edit position.
+    hWndDlgBar=CreateDlgBar(hDlg, hWndToolBarText);
+
     lpOldEditDlgProc=(WNDPROC)GetWindowLongPtrWide(hWndToolBarText, GWLP_WNDPROC);
     SetWindowLongPtrWide(hWndToolBarText, GWLP_WNDPROC, (UINT_PTR)NewEditDlgProc);
 
@@ -627,6 +663,16 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
   }
   else if (uMsg == WM_COMMAND)
   {
+    if (hWndDlgBar && (HWND)lParam == hWndDlgBar)
+    {
+      if (LOWORD(wParam) == DLGBAR_EDIT_ID)
+      {
+        EditDlgBar(hDlg);
+        FillDlgBar(hWndDlgBar);
+      }
+      else CallDlgBar(hDlg, LOWORD(wParam) - DLGBAR_FIRST_ID);
+      return TRUE;
+    }
     if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL)
     {
       BOOL bUpdate=FALSE;
@@ -754,6 +800,208 @@ BOOL CALLBACK MainDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
       dwSaveFlags|=OF_RECT;
   }
 
+  return FALSE;
+}
+
+//Added: (re)build the buttons. "Edit..." comes first so it is never cut off.
+void FillDlgBar(HWND hWndBar)
+{
+  TBBUTTON tbb[DLGBAR_MAX + 1];
+  int nCount=1;
+  int i;
+
+  while (SendMessage(hWndBar, TB_DELETEBUTTON, 0, 0));
+
+  xmemset(tbb, 0, sizeof(tbb));
+  tbb[0].idCommand=DLGBAR_EDIT_ID;
+  tbb[0].iString=(INT_PTR)L"Edit...";
+
+  for (i=0; i < DLGBAR_MAX; ++i)
+  {
+    if (*DlgBarItems[i].wszLabel && *DlgBarItems[i].wszCommand)
+    {
+      tbb[nCount].idCommand=DLGBAR_FIRST_ID + i;
+      tbb[nCount].iString=(INT_PTR)DlgBarItems[i].wszLabel;
+      ++nCount;
+    }
+  }
+  for (i=0; i < nCount; ++i)
+  {
+    tbb[i].iBitmap=-2;  //I_IMAGENONE
+    tbb[i].fsState=TBSTATE_ENABLED;
+    tbb[i].fsStyle=TBSTYLE_BUTTON|TBSTYLE_AUTOSIZE;
+  }
+  SendMessage(hWndBar, TB_ADDBUTTONSW, nCount, (LPARAM)tbb);
+}
+
+//Added: create the dialog toolbar above hWndBelow and shrink that control to make room
+HWND CreateDlgBar(HWND hDlg, HWND hWndBelow)
+{
+  HWND hWndBar;
+  RECT rc;
+  int nHeight;
+
+  GetWindowRect(hWndBelow, &rc);
+  MapWindowPoints(NULL, hDlg, (LPPOINT)&rc, 2);
+
+  if (!(hWndBar=CreateWindowExWide(0, L"ToolbarWindow32", NULL,
+                  WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT|TBSTYLE_LIST|CCS_NOPARENTALIGN|CCS_NORESIZE|CCS_NODIVIDER,
+                  0, 0, 0, 0, hDlg, NULL, hInstanceDLL, NULL)))
+    return NULL;
+
+  SendMessage(hWndBar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+  SendMessage(hWndBar, WM_SETFONT, SendMessage(hDlg, WM_GETFONT, 0, 0), FALSE);
+  SendMessage(hWndBar, TB_SETBITMAPSIZE, 0, MAKELONG(0, 0));
+
+  FillDlgBar(hWndBar);
+
+  nHeight=HIWORD(SendMessage(hWndBar, TB_GETBUTTONSIZE, 0, 0)) + 4;
+  SetWindowPos(hWndBar, 0, rc.left, rc.top, rc.right - rc.left, nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+  SetWindowPos(hWndBelow, 0, rc.left, rc.top + nHeight, rc.right - rc.left, rc.bottom - rc.top - nHeight, SWP_NOZORDER|SWP_NOACTIVATE);
+  return hWndBar;
+}
+
+//Added: run a dialog toolbar button
+void CallDlgBar(HWND hDlg, int nIndex)
+{
+  const wchar_t *wpCommand;
+  const wchar_t *wpEnd;
+  int nLen;
+  int nCommand;
+  BOOL bScript;
+
+  if (nIndex < 0 || nIndex >= DLGBAR_MAX) return;
+  wpCommand=DlgBarItems[nIndex].wszCommand;
+  nLen=(int)xstrlenW(wpCommand);
+  if (!nLen) return;
+  nCommand=(int)xatoiW(wpCommand, &wpEnd);
+
+  //A .js or .vbs name without a folder is run by the Scripts plugin
+  bScript=((nLen > 3 && !xstrcmpiW(wpCommand + nLen - 3, L".js")) ||
+           (nLen > 4 && !xstrcmpiW(wpCommand + nLen - 4, L".vbs")));
+  for (wpEnd=wpCommand; *wpEnd; ++wpEnd)
+    if (*wpEnd == L'\\') bScript=FALSE;
+  for (wpEnd=wpCommand; *wpEnd >= L'0' && *wpEnd <= L'9'; ++wpEnd);
+
+  //The find tools and Select All work on the edit box, so give it the focus
+  SetFocus(GetDlgItem(hDlg, IDC_TOOLBARTEXT));
+
+  if (!xstrcmpiW(wpCommand, L"SelectAll"))
+  {
+    SendDlgItemMessage(hDlg, IDC_TOOLBARTEXT, EM_SETSEL, 0, -1);
+  }
+  else if (!*wpEnd)
+  {
+    PostMessage(hMainWnd, WM_COMMAND, nCommand, 0);
+  }
+  else if (bScript)
+  {
+    //One memory block: call header, Scripts::Main parameters, script name. AkelPad frees it.
+    PLUGINCALLPOSTW *pcp;
+    INT_PTR *lpParams;
+    wchar_t *wpName;
+    int nNameSize=((int)xstrlenW(wpCommand) + 1) * sizeof(wchar_t);
+
+    if (pcp=(PLUGINCALLPOSTW *)GlobalAlloc(GPTR, sizeof(PLUGINCALLPOSTW) + 3 * sizeof(INT_PTR) + nNameSize))
+    {
+      lpParams=(INT_PTR *)((unsigned char *)pcp + sizeof(PLUGINCALLPOSTW));
+      wpName=(wchar_t *)(lpParams + 3);
+      xmemcpy(wpName, wpCommand, nNameSize);
+      lpParams[0]=3 * sizeof(INT_PTR);  //Structure size
+      lpParams[1]=1;                    //Action: execute script
+      lpParams[2]=(INT_PTR)wpName;
+      xstrcpynW(pcp->szFunction, L"Scripts::Main", MAX_PATH);
+      pcp->lParam=(LPARAM)lpParams;
+      PostMessage(hMainWnd, AKD_DLLCALLW, 0, (LPARAM)pcp);
+    }
+  }
+  else
+  {
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    wchar_t wszCmdLine[MAX_PATH];
+
+    //CreateProcessW may modify the command line, so pass a copy
+    xstrcpynW(wszCmdLine, wpCommand, MAX_PATH);
+    xmemset(&si, 0, sizeof(STARTUPINFOW));
+    si.cb=sizeof(STARTUPINFOW);
+    if (CreateProcessWide(NULL, wszCmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+      CloseHandle(pi.hProcess);
+      CloseHandle(pi.hThread);
+    }
+    else MessageBoxW(hDlg, wszCmdLine, L"Could not start program", MB_OK|MB_ICONERROR);
+  }
+}
+
+//Added: editor window, built in code so no .rc change is needed
+void EditDlgBar(HWND hDlg)
+{
+  static DWORD dwTemplate[16];  //Static = starts zeroed without memset. Trailing zeros = no menu, default class, no title
+  DLGTEMPLATE *lpdt=(DLGTEMPLATE *)dwTemplate;
+
+  lpdt->style=DS_MODALFRAME|DS_CENTER|WS_POPUP|WS_CAPTION|WS_SYSMENU;
+  lpdt->cx=360;
+  lpdt->cy=178;
+  DialogBoxIndirectParamW(hInstanceDLL, lpdt, hDlg, (DLGPROC)DlgBarEditProc, (LPARAM)SendMessage(hDlg, WM_GETFONT, 0, 0));
+}
+
+//Added: create a child control, position given in dialog units
+HWND CreateDlgBarControl(HWND hDlg, const wchar_t *wpClass, const wchar_t *wpText, DWORD dwStyle, int x, int y, int cx, int cy, int nID, HFONT hFont)
+{
+  RECT rc;
+  HWND hWnd;
+
+  rc.left=x;
+  rc.top=y;
+  rc.right=x + cx;
+  rc.bottom=y + cy;
+  MapDialogRect(hDlg, &rc);
+  hWnd=CreateWindowExWide((dwStyle & WS_BORDER)?WS_EX_CLIENTEDGE:0, wpClass, wpText, WS_CHILD|WS_VISIBLE|(dwStyle & ~WS_BORDER),
+                          rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, hDlg, (HMENU)(UINT_PTR)nID, hInstanceDLL, NULL);
+  SendMessage(hWnd, WM_SETFONT, (WPARAM)hFont, FALSE);
+  return hWnd;
+}
+
+BOOL CALLBACK DlgBarEditProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  int i;
+
+  if (uMsg == WM_INITDIALOG)
+  {
+    HFONT hFont=(HFONT)lParam;
+    HWND hWnd;
+
+    SetWindowTextWide(hDlg, L"Edit toolbar menu");
+    CreateDlgBarControl(hDlg, L"STATIC", L"Name", 0, 8, 6, 80, 9, -1, hFont);
+    CreateDlgBarControl(hDlg, L"STATIC", L"Program path, SelectAll, command number or script.js", 0, 94, 6, 258, 9, -1, hFont);
+    for (i=0; i < DLGBAR_MAX; ++i)
+    {
+      hWnd=CreateDlgBarControl(hDlg, L"EDIT", DlgBarItems[i].wszLabel, WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL, 8, 17 + i * 16, 82, 13, DLGBAR_NAME_CTL + i, hFont);
+      SendMessage(hWnd, EM_LIMITTEXT, DLGBAR_LABEL_SIZE - 1, 0);
+      hWnd=CreateDlgBarControl(hDlg, L"EDIT", DlgBarItems[i].wszCommand, WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL, 94, 17 + i * 16, 258, 13, DLGBAR_CMD_CTL + i, hFont);
+      SendMessage(hWnd, EM_LIMITTEXT, MAX_PATH - 1, 0);
+    }
+    CreateDlgBarControl(hDlg, L"BUTTON", L"OK", WS_TABSTOP|BS_DEFPUSHBUTTON, 248, 156, 50, 14, IDOK, hFont);
+    CreateDlgBarControl(hDlg, L"BUTTON", L"Cancel", WS_TABSTOP, 302, 156, 50, 14, IDCANCEL, hFont);
+    return TRUE;
+  }
+  else if (uMsg == WM_COMMAND)
+  {
+    if (LOWORD(wParam) == IDOK)
+    {
+      for (i=0; i < DLGBAR_MAX; ++i)
+      {
+        GetWindowTextWide(GetDlgItem(hDlg, DLGBAR_NAME_CTL + i), DlgBarItems[i].wszLabel, DLGBAR_LABEL_SIZE);
+        GetWindowTextWide(GetDlgItem(hDlg, DLGBAR_CMD_CTL + i), DlgBarItems[i].wszCommand, MAX_PATH);
+      }
+      SaveOptions(OF_DLGBAR);
+      EndDialog(hDlg, IDOK);
+    }
+    else if (LOWORD(wParam) == IDCANCEL)
+      EndDialog(hDlg, IDCANCEL);
+    return TRUE;
+  }
   return FALSE;
 }
 
@@ -3689,6 +3937,9 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
     WideOption(hOptions, L"RowList", PO_STRING, (LPBYTE)wszRowList, MAX_PATH * sizeof(wchar_t));
     WideOption(hOptions, L"WindowRect", PO_BINARY, (LPBYTE)&rcMainCurrentDialog, sizeof(RECT));
+    //Added: replaces the defaults only if the user has saved a list
+    if (WideOption(hOptions, L"DlgBarItems", PO_BINARY, NULL, 0) == sizeof(DlgBarItems))
+      WideOption(hOptions, L"DlgBarItems", PO_BINARY, (LPBYTE)DlgBarItems, sizeof(DlgBarItems));
 
     SendMessage(hMainWnd, AKD_ENDOPTIONS, (WPARAM)hOptions, 0);
   }
@@ -3717,6 +3968,10 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
       WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
       WideOption(hOptions, L"RowList", PO_STRING, (LPBYTE)wszRowList, ((int)xstrlenW(wszRowList) + 1) * sizeof(wchar_t));
+    }
+    if (dwFlags & OF_DLGBAR)
+    {
+      WideOption(hOptions, L"DlgBarItems", PO_BINARY, (LPBYTE)DlgBarItems, sizeof(DlgBarItems));
     }
     if (dwFlags & OF_RECT)
     {
