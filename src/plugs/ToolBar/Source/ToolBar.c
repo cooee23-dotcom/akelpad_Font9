@@ -187,7 +187,10 @@
 
 //Inactive outline rendering (GrayedIcons=2).
 //Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
-#define INACTIVE_GRAY         220 //Default grey level (0-255) of the inactive icon lines. Can be changed per toolbar with InactiveGray=n in the toolbar ini file.
+#define INACTIVE_GRAY         220 //Default colour of the inactive icon lines is this grey (R=G=B). Used when the toolbar ini file has no InactiveColor=R,G,B (or InactiveGray=n).
+#define INACTIVE_R            INACTIVE_GRAY //Default red   (0-255).
+#define INACTIVE_G            INACTIVE_GRAY //Default green (0-255).
+#define INACTIVE_B            INACTIVE_GRAY //Default blue  (0-255).
 #define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
@@ -348,6 +351,8 @@ ROWITEM* GetRow(STACKROW *lpRowListStack, int nRow);
 TOOLBARITEM* GetFirstToolbarItemOfNextRow(ROWITEM *lpRowItem);
 void FreeRows(STACKROW *lpRowListStack);
 HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode);
+BOOL ParseInactiveColor(const wchar_t *wpText, int *lpR, int *lpG, int *lpB);
+void ApplyInactiveColor();
 int InkNormalize(int nValue, int nInk);
 void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed);
 BOOL ClipboardHasText();
@@ -428,7 +433,11 @@ int nBigIcons=BIS_ICON16;
 BOOL bFlatButtons=TRUE;
 int nIconsBit=32;
 int nGrayedIcons=GI_LEGACY;
-int nInactiveGray=INACTIVE_GRAY; //Grey level used for inactive icons. Starts at the default and is replaced by InactiveGray=n from the ini file.
+int nInactiveR=INACTIVE_R; //Colour used for inactive icons. Start at the defaults embedded in the DLL
+int nInactiveG=INACTIVE_G; //and are replaced by InactiveColor=R,G,B (or InactiveGray=n) from the ini file.
+int nInactiveB=INACTIVE_B;
+int nInactiveGray=-1;      //InactiveGray=n from the ini file (-1 = not set).
+wchar_t wszInactiveColor[32]=L""; //InactiveColor=R,G,B text from the ini file (empty = not set).
 int nToolbarSide=TBSIDE_TOP;
 int nSidePriority=TSP_TOPBOTTOM;
 SIZE sizeToolbar={0};
@@ -1516,6 +1525,64 @@ void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed)
   }
 }
 
+BOOL ParseInactiveColor(const wchar_t *wpText, int *lpR, int *lpG, int *lpB)
+{
+  //Reads three numbers (0-255) from text such as "100, 125, 200". Any other characters
+  //(spaces, commas, quotes) separate the numbers. No C runtime calls are used.
+  int nValues[3];
+  int nCount=0;
+  int nNumber;
+
+  while (*wpText && nCount < 3)
+  {
+    if (*wpText >= L'0' && *wpText <= L'9')
+    {
+      nNumber=0;
+      while (*wpText >= L'0' && *wpText <= L'9')
+      {
+        if (nNumber < 1000)
+          nNumber=nNumber * 10 + (*wpText - L'0');
+        ++wpText;
+      }
+      if (nNumber > 255) nNumber=255;
+      nValues[nCount++]=nNumber;
+    }
+    else ++wpText;
+  }
+  if (nCount < 3)
+    return FALSE;
+
+  *lpR=nValues[0];
+  *lpG=nValues[1];
+  *lpB=nValues[2];
+  return TRUE;
+}
+
+void ApplyInactiveColor()
+{
+  //Called after the options are read. Keeps the defaults embedded in the DLL when the ini file has nothing usable.
+  int nR;
+  int nG;
+  int nB;
+
+  if (nInactiveGray >= 0)
+  {
+    if (nInactiveGray > 255) nInactiveGray=255;
+    nInactiveR=nInactiveGray;
+    nInactiveG=nInactiveGray;
+    nInactiveB=nInactiveGray;
+  }
+  if (wszInactiveColor[0])
+  {
+    if (ParseInactiveColor(wszInactiveColor, &nR, &nG, &nB))
+    {
+      nInactiveR=nR;
+      nInactiveG=nG;
+      nInactiveB=nB;
+    }
+  }
+}
+
 int InkNormalize(int nValue, int nInk)
 {
   //Maps nInk to 0 and 255 to 255 (nInk must be below 255).
@@ -1868,9 +1935,9 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
     for (x=0; x < nWidth; ++x)
     {
       i=y * nWidth + x;
-      lpDst[i * 4]=(BYTE)nInactiveGray;
-      lpDst[i * 4 + 1]=(BYTE)nInactiveGray;
-      lpDst[i * 4 + 2]=(BYTE)nInactiveGray;
+      lpDst[i * 4]=(BYTE)nInactiveB;
+      lpDst[i * 4 + 1]=(BYTE)nInactiveG;
+      lpDst[i * 4 + 2]=(BYTE)nInactiveR;
       lpDst[i * 4 + 3]=lpFinal[i];
       if (lpFinal[i] < 128) //Mask bit 1 = transparent.
         lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
@@ -3934,8 +4001,8 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
     WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
     WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
-    if (nInactiveGray < 0) nInactiveGray=0;
-    if (nInactiveGray > 255) nInactiveGray=255;
+    WideOption(hOptions, L"InactiveColor", PO_STRING, (LPBYTE)wszInactiveColor, sizeof(wszInactiveColor));
+    ApplyInactiveColor();
     WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
     WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
     WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
@@ -3968,7 +4035,10 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
       WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
       WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
-      WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
+      if (nInactiveGray >= 0)
+        WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
+      if (wszInactiveColor[0])
+        WideOption(hOptions, L"InactiveColor", PO_STRING, (LPBYTE)wszInactiveColor, ((int)xstrlenW(wszInactiveColor) + 1) * sizeof(wchar_t));
       WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
       WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
       WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
