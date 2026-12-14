@@ -187,7 +187,7 @@
 
 //Inactive outline rendering (GrayedIcons=2).
 //Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
-#define INACTIVE_GRAY         220 //Grey level (0-255) of the inactive icon lines.
+#define INACTIVE_GRAY         220 //Default grey level (0-255) of the inactive icon lines. Can be changed per toolbar with InactiveGray=n in the toolbar ini file.
 #define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
@@ -428,6 +428,7 @@ int nBigIcons=BIS_ICON16;
 BOOL bFlatButtons=TRUE;
 int nIconsBit=32;
 int nGrayedIcons=GI_LEGACY;
+int nInactiveGray=INACTIVE_GRAY; //Grey level used for inactive icons. Starts at the default and is replaced by InactiveGray=n from the ini file.
 int nToolbarSide=TBSIDE_TOP;
 int nSidePriority=TSP_TOPBOTTOM;
 SIZE sizeToolbar={0};
@@ -1867,9 +1868,9 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
     for (x=0; x < nWidth; ++x)
     {
       i=y * nWidth + x;
-      lpDst[i * 4]=INACTIVE_GRAY;
-      lpDst[i * 4 + 1]=INACTIVE_GRAY;
-      lpDst[i * 4 + 2]=INACTIVE_GRAY;
+      lpDst[i * 4]=(BYTE)nInactiveGray;
+      lpDst[i * 4 + 1]=(BYTE)nInactiveGray;
+      lpDst[i * 4 + 2]=(BYTE)nInactiveGray;
       lpDst[i * 4 + 3]=lpFinal[i];
       if (lpFinal[i] < 128) //Mask bit 1 = transparent.
         lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
@@ -3932,6 +3933,9 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
     WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
     WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
+    WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
+    if (nInactiveGray < 0) nInactiveGray=0;
+    if (nInactiveGray > 255) nInactiveGray=255;
     WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
     WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
     WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
@@ -3964,6 +3968,7 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
       WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
       WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
+      WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
       WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
       WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
       WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
