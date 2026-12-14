@@ -187,7 +187,9 @@
 
 //Inactive outline rendering (GrayedIcons=2).
 //Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
-#define INACTIVE_GRAY         220 //Default grey level (0-255) of the inactive icon lines. Can be changed per toolbar with InactiveGray=n in the toolbar ini file.
+#define INACTIVE_RED          220 //Default red component (0-255); overridden by InactiveIcons=R,G,B in the toolbar ini file.
+#define INACTIVE_GREEN        220 //Default green component (0-255).
+#define INACTIVE_BLUE         220 //Default blue component (0-255).
 #define INACTIVE_CHROMA_LOW   20  //Colourfulness (max-min of RGB) at or below this is treated as black/grey.
 #define INACTIVE_CHROMA_HIGH  60  //Colourfulness at or above this is removed completely.
 #define INACTIVE_DARK_FLOOR   60  //Darkness (0-255) below this is removed (pale tones vanish).
@@ -349,6 +351,7 @@ TOOLBARITEM* GetFirstToolbarItemOfNextRow(ROWITEM *lpRowItem);
 void FreeRows(STACKROW *lpRowListStack);
 HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode);
 int InkNormalize(int nValue, int nInk);
+BOOL ParseInactiveIcons(const wchar_t *wpText);
 void SetButtonGrayed(TOOLBARITEM *lpButton, DWORD dwButtonState, BOOL bGrayed);
 BOOL ClipboardHasText();
 void FreeToolbarData(STACKTOOLBAR *hStack);
@@ -428,7 +431,9 @@ int nBigIcons=BIS_ICON16;
 BOOL bFlatButtons=TRUE;
 int nIconsBit=32;
 int nGrayedIcons=GI_LEGACY;
-int nInactiveGray=INACTIVE_GRAY; //Grey level used for inactive icons. Starts at the default and is replaced by InactiveGray=n from the ini file.
+int nInactiveRed=INACTIVE_RED;
+int nInactiveGreen=INACTIVE_GREEN;
+int nInactiveBlue=INACTIVE_BLUE;
 int nToolbarSide=TBSIDE_TOP;
 int nSidePriority=TSP_TOPBOTTOM;
 SIZE sizeToolbar={0};
@@ -1526,6 +1531,44 @@ int InkNormalize(int nValue, int nInk)
   return nResult;
 }
 
+BOOL ParseInactiveIcons(const wchar_t *wpText)
+{
+  const wchar_t *wp=wpText;
+  const wchar_t *wpStart;
+  int nValue[3];
+  int i;
+
+  //Require exactly three comma-separated decimal components.
+  for (i=0; i < 3; ++i)
+  {
+    while (*wp == L' ' || *wp == L'\t') ++wp;
+    wpStart=wp;
+    nValue[i]=(int)xatoiW(wp, &wp);
+    if (wp == wpStart)
+      return FALSE;
+
+    if (nValue[i] < 0) nValue[i]=0;
+    if (nValue[i] > 255) nValue[i]=255;
+
+    while (*wp == L' ' || *wp == L'\t') ++wp;
+    if (i < 2)
+    {
+      if (*wp != L',')
+        return FALSE;
+      ++wp;
+    }
+  }
+
+  while (*wp == L' ' || *wp == L'\t') ++wp;
+  if (*wp)
+    return FALSE;
+
+  nInactiveRed=nValue[0];
+  nInactiveGreen=nValue[1];
+  nInactiveBlue=nValue[2];
+  return TRUE;
+}
+
 HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
 {
   //Builds the icon shown on inactive buttons: grey line art on a transparent background.
@@ -1868,9 +1911,9 @@ HICON CreateInactiveIcon(HICON hIcon, BOOL bInkMode)
     for (x=0; x < nWidth; ++x)
     {
       i=y * nWidth + x;
-      lpDst[i * 4]=(BYTE)nInactiveGray;
-      lpDst[i * 4 + 1]=(BYTE)nInactiveGray;
-      lpDst[i * 4 + 2]=(BYTE)nInactiveGray;
+      lpDst[i * 4]=(BYTE)nInactiveBlue;
+      lpDst[i * 4 + 1]=(BYTE)nInactiveGreen;
+      lpDst[i * 4 + 2]=(BYTE)nInactiveRed;
       lpDst[i * 4 + 3]=lpFinal[i];
       if (lpFinal[i] < 128) //Mask bit 1 = transparent.
         lpMaskBits[y * nMaskPitch + (x >> 3)]|=(BYTE)(0x80 >> (x & 7));
@@ -3918,6 +3961,7 @@ void ReadOptions(DWORD dwFlags)
 {
   HANDLE hOptions;
   int nSize;
+  wchar_t wszInactiveIcons[64]=L"220,220,220";
 
   if (hOptions=(HANDLE)SendMessage(hMainWnd, AKD_BEGINOPTIONSW, POB_READ, (LPARAM)wszPluginName))
   {
@@ -3933,9 +3977,9 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
     WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
     WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
-    WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
-    if (nInactiveGray < 0) nInactiveGray=0;
-    if (nInactiveGray > 255) nInactiveGray=255;
+    //If InactiveIcons is absent or invalid, retain the embedded RGB defaults.
+    WideOption(hOptions, L"InactiveIcons", PO_STRING, (LPBYTE)wszInactiveIcons, sizeof(wszInactiveIcons));
+    ParseInactiveIcons(wszInactiveIcons);
     WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
     WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
     WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
@@ -3968,7 +4012,6 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
       WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
       WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
-      WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
       WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
       WideOption(hOptions, L"SidePriority", PO_DWORD, (LPBYTE)&nSidePriority, sizeof(DWORD));
       WideOption(hOptions, L"ArrowOverlay", PO_DWORD, (LPBYTE)&nArrowOverlay, sizeof(DWORD));
