@@ -192,7 +192,7 @@ BEGIN
     POPUP "&Help"
     BEGIN
         MENUITEM "&Manual",                     IDM_MANUAL
-        MENUITEM "&Update...",                  IDM_UPDATE
+        MENUITEM "Plugin &Update",                  IDM_UPDATE
         MENUITEM SEPARATOR
         MENUITEM "&About",                      IDM_ABOUT
     END
