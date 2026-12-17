@@ -187,7 +187,7 @@
 
 //Inactive outline rendering (GrayedIcons=2).
 //Dark outlines are retained; solid-colour shapes receive an outline at their silhouette.
-#define INACTIVE_GRAY         220 //Default colour of the inactive icon lines is this grey (R=G=B). Used when the toolbar ini file has no InactiveColor=R,G,B (or InactiveGray=n).
+#define INACTIVE_GRAY         220 //Default colour of the inactive icon lines is this grey (R=G=B). Used when the toolbar ini file has no InactiveColor=R,G,B.
 #define INACTIVE_R            INACTIVE_GRAY //Default red   (0-255).
 #define INACTIVE_G            INACTIVE_GRAY //Default green (0-255).
 #define INACTIVE_B            INACTIVE_GRAY //Default blue  (0-255).
@@ -434,9 +434,8 @@ BOOL bFlatButtons=TRUE;
 int nIconsBit=32;
 int nGrayedIcons=GI_LEGACY;
 int nInactiveR=INACTIVE_R; //Colour used for inactive icons. Start at the defaults embedded in the DLL
-int nInactiveG=INACTIVE_G; //and are replaced by InactiveColor=R,G,B (or InactiveGray=n) from the ini file.
+int nInactiveG=INACTIVE_G; //and are replaced by InactiveColor=R,G,B from the ini file.
 int nInactiveB=INACTIVE_B;
-int nInactiveGray=-1;      //InactiveGray=n from the ini file (-1 = not set).
 wchar_t wszInactiveColor[32]=L""; //InactiveColor=R,G,B text from the ini file (empty = not set).
 int nToolbarSide=TBSIDE_TOP;
 int nSidePriority=TSP_TOPBOTTOM;
@@ -1565,13 +1564,6 @@ void ApplyInactiveColor()
   int nG;
   int nB;
 
-  if (nInactiveGray >= 0)
-  {
-    if (nInactiveGray > 255) nInactiveGray=255;
-    nInactiveR=nInactiveGray;
-    nInactiveG=nInactiveGray;
-    nInactiveB=nInactiveGray;
-  }
   if (wszInactiveColor[0])
   {
     if (ParseInactiveColor(wszInactiveColor, &nR, &nG, &nB))
@@ -4000,7 +3992,6 @@ void ReadOptions(DWORD dwFlags)
     WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
     WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
     WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
-    WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
     WideOption(hOptions, L"InactiveColor", PO_STRING, (LPBYTE)wszInactiveColor, sizeof(wszInactiveColor));
     ApplyInactiveColor();
     WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
@@ -4035,8 +4026,6 @@ void SaveOptions(DWORD dwFlags)
       WideOption(hOptions, L"FlatButtons", PO_DWORD, (LPBYTE)&bFlatButtons, sizeof(DWORD));
       WideOption(hOptions, L"IconsBit", PO_DWORD, (LPBYTE)&nIconsBit, sizeof(DWORD));
       WideOption(hOptions, L"GrayedIcons", PO_DWORD, (LPBYTE)&nGrayedIcons, sizeof(DWORD));
-      if (nInactiveGray >= 0)
-        WideOption(hOptions, L"InactiveGray", PO_DWORD, (LPBYTE)&nInactiveGray, sizeof(DWORD));
       if (wszInactiveColor[0])
         WideOption(hOptions, L"InactiveColor", PO_STRING, (LPBYTE)wszInactiveColor, ((int)xstrlenW(wszInactiveColor) + 1) * sizeof(wchar_t));
       WideOption(hOptions, L"ToolbarSide", PO_DWORD, (LPBYTE)&nToolbarSide, sizeof(DWORD));
